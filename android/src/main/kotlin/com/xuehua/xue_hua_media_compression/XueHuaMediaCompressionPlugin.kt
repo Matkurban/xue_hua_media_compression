@@ -1,9 +1,14 @@
 package com.xuehua.xue_hua_media_compression
 
 import android.content.Context
+import com.xuehua.xue_hua_media_compression.image.ImageCompressor
+import com.xuehua.xue_hua_media_compression.job.CompressionJob
+import com.xuehua.xue_hua_media_compression.job.JobFlutterEventRelay
+import com.xuehua.xue_hua_media_compression.video.VideoCompressor
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicLong
@@ -11,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -25,15 +31,17 @@ class XueHuaMediaCompressionPlugin : FlutterPlugin, MediaCompressionHostApi {
     private var pluginBinding: FlutterPlugin.FlutterPluginBinding? = null
     private val hostRegistrar = MediaCompressionHostApiRegistrar()
     private val flutterApiRegistrar = MediaCompressionFlutterApiRegistrar()
-    private val executor = Executors.newCachedThreadPool()
-    private val relayScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var executor: ExecutorService? = null
+    private var relayScope: CoroutineScope? = null
 
-    private val jobs = ConcurrentHashMap<Long, Job>()
+    private val jobs = ConcurrentHashMap<Long, CompressionJob>()
     private val nextId = AtomicLong(1L)
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         pluginBinding = binding
+        ensureExecutor()
+        ensureRelayScope()
         hostRegistrar.register(this, binding)
     }
 
@@ -42,13 +50,15 @@ class XueHuaMediaCompressionPlugin : FlutterPlugin, MediaCompressionHostApi {
         pluginBinding = null
         jobs.values.forEach { it.requestDispose() }
         jobs.clear()
-        relayScope.cancel()
-        executor.shutdownNow()
+        relayScope?.cancel()
+        relayScope = null
+        executor?.shutdownNow()
+        executor = null
     }
 
     override fun createJob(): Long {
         val id = nextId.getAndIncrement()
-        jobs[id] = Job()
+        jobs[id] = CompressionJob()
         return id
     }
 
@@ -65,14 +75,16 @@ class XueHuaMediaCompressionPlugin : FlutterPlugin, MediaCompressionHostApi {
     ) {
         val job = jobs[id] ?: throw FlutterError("instanceNotFound", "No job $id", null)
         val binding = pluginBinding ?: throw FlutterError("invalidState", "Plugin not attached", null)
+        val scope = relayScope?.takeIf { it.isActive } ?: ensureRelayScope()
+        val pool = executor?.takeIf { !it.isShutdown && !it.isTerminated } ?: ensureExecutor()
         val flutterApi = flutterApiRegistrar.getInstance(binding, "job_$id")
-        val relay = JobFlutterEventRelay(flutterApi, relayScope)
+        val relay = JobFlutterEventRelay(flutterApi, scope)
         if (!job.begin(relay)) {
             throw FlutterError("invalidState", "Job $id already started", null)
         }
         val outputPath = if (destination.kind == 1L) destination.path else null
         try {
-            executor.execute {
+            pool.execute {
                 try {
                     if (job.cancelled) {
                         deleteIfPresent(outputPath)
@@ -133,13 +145,15 @@ class XueHuaMediaCompressionPlugin : FlutterPlugin, MediaCompressionHostApi {
     ) {
         val job = jobs[id] ?: throw FlutterError("instanceNotFound", "No job $id", null)
         val binding = pluginBinding ?: throw FlutterError("invalidState", "Plugin not attached", null)
+        val scope = relayScope?.takeIf { it.isActive } ?: ensureRelayScope()
+        val pool = executor?.takeIf { !it.isShutdown && !it.isTerminated } ?: ensureExecutor()
         val flutterApi = flutterApiRegistrar.getInstance(binding, "job_$id")
-        val relay = JobFlutterEventRelay(flutterApi, relayScope)
+        val relay = JobFlutterEventRelay(flutterApi, scope)
         if (!job.begin(relay)) {
             throw FlutterError("invalidState", "Job $id already started", null)
         }
         try {
-            executor.execute {
+            pool.execute {
                 try {
                     if (job.cancelled) {
                         deleteIfPresent(outputPath)
@@ -190,52 +204,27 @@ class XueHuaMediaCompressionPlugin : FlutterPlugin, MediaCompressionHostApi {
         jobs.remove(id)?.requestDispose()
     }
 
+    private fun ensureExecutor(): ExecutorService {
+        val current = executor
+        if (current != null && !current.isShutdown && !current.isTerminated) {
+            return current
+        }
+        return Executors.newCachedThreadPool().also { executor = it }
+    }
+
+    private fun ensureRelayScope(): CoroutineScope {
+        val current = relayScope
+        if (current != null && current.isActive) {
+            return current
+        }
+        return CoroutineScope(SupervisorJob() + Dispatchers.IO).also { relayScope = it }
+    }
+
     private fun deleteIfPresent(path: String?) {
         if (path.isNullOrEmpty() || path.startsWith("content://")) return
         try {
             File(path).delete()
         } catch (_: Exception) {
-        }
-    }
-
-    private class Job {
-        @Volatile
-        var cancelled = false
-
-        private val gate = Any()
-        private var started = false
-        private var workerFinished = false
-        private var disposeRequested = false
-        private var relay: JobFlutterEventRelay? = null
-
-        fun begin(eventRelay: JobFlutterEventRelay): Boolean {
-            synchronized(gate) {
-                if (started || disposeRequested) {
-                    return false
-                }
-                started = true
-                relay = eventRelay
-                return true
-            }
-        }
-
-        fun onWorkerFinished() {
-            val relayToDispose =
-                synchronized(gate) {
-                    workerFinished = true
-                    if (disposeRequested) relay else null
-                }
-            relayToDispose?.dispose()
-        }
-
-        fun requestDispose() {
-            cancelled = true
-            val relayToDispose =
-                synchronized(gate) {
-                    disposeRequested = true
-                    if (!started || workerFinished) relay else null
-                }
-            relayToDispose?.dispose()
         }
     }
 }

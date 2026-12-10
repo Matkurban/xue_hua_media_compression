@@ -12,53 +12,36 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
-#include "image_vips.h"
+#include "image/image_vips.h"
+#include "job/compression_job.h"
 #include "messages.g.h"
-#include "video_gst.h"
+#include "video/video_gst.h"
 
 #define XUE_HUA_MEDIA_COMPRESSION_LINUX_PLUGIN(obj)                        \
   (G_TYPE_CHECK_INSTANCE_CAST((obj),                                       \
                               xue_hua_media_compression_linux_plugin_get_type(), \
                               XueHuaMediaCompressionLinuxPlugin))
 
-struct Job {
-  int64_t id = 0;
-  XhMcMediaCompressionFlutterApi* flutter_api = nullptr;
-  std::atomic<bool> cancelled{false};
-  bool started = false;
-  bool closed = false;
-  bool terminal = false;
-  bool sent_positive = false;
-  int64_t last_progress_sent_us = 0;
-  std::optional<double> last_progress;
-
-  ~Job() {
-    if (flutter_api != nullptr) {
-      g_object_unref(flutter_api);
-      flutter_api = nullptr;
-    }
-  }
-};
-
 struct _XueHuaMediaCompressionLinuxPlugin {
   GObject parent_instance;
   FlBinaryMessenger* messenger;
-  std::map<int64_t, std::shared_ptr<Job>>* jobs;
+  std::map<int64_t, std::shared_ptr<CompressionJob>>* jobs;
   int64_t next_id;
 };
 
 G_DEFINE_TYPE(XueHuaMediaCompressionLinuxPlugin,
               xue_hua_media_compression_linux_plugin, G_TYPE_OBJECT)
 
-static std::shared_ptr<Job> JobOf(XueHuaMediaCompressionLinuxPlugin* self,
-                                  int64_t id) {
+static std::shared_ptr<CompressionJob> JobOf(
+    XueHuaMediaCompressionLinuxPlugin* self, int64_t id) {
   auto it = self->jobs->find(id);
   return it == self->jobs->end() ? nullptr : it->second;
 }
 
-static void PostToMain(const std::function<void()>& task) {
-  auto* heap = new std::function<void()>(task);
+static void PostToMain(std::function<void()> task) {
+  auto* heap = new std::function<void()>(std::move(task));
   g_idle_add(
       [](gpointer data) -> gboolean {
         auto* fn = static_cast<std::function<void()>*>(data);
@@ -103,7 +86,8 @@ static void on_error_done(GObject* source, GAsyncResult* res, gpointer) {
   (void)response;
 }
 
-static void SendProgress(const std::shared_ptr<Job>& job, double value) {
+static void SendProgress(const std::shared_ptr<CompressionJob>& job,
+                         double value) {
   if (job->closed || job->terminal || job->flutter_api == nullptr) {
     return;
   }
@@ -125,7 +109,7 @@ static void SendProgress(const std::shared_ptr<Job>& job, double value) {
       job->flutter_api, clamped, nullptr, on_progress_done, nullptr);
 }
 
-static void SendImageCompleted(const std::shared_ptr<Job>& job,
+static void SendImageCompleted(const std::shared_ptr<CompressionJob>& job,
                                XhMcImageCompressResultMsg* result) {
   if (job->closed || job->terminal || job->flutter_api == nullptr) {
     return;
@@ -141,7 +125,7 @@ static void SendImageCompleted(const std::shared_ptr<Job>& job,
       job->flutter_api, result, nullptr, on_image_completed_done, nullptr);
 }
 
-static void SendVideoCompleted(const std::shared_ptr<Job>& job,
+static void SendVideoCompleted(const std::shared_ptr<CompressionJob>& job,
                                XhMcVideoCompressResultMsg* result) {
   if (job->closed || job->terminal || job->flutter_api == nullptr) {
     return;
@@ -157,8 +141,8 @@ static void SendVideoCompleted(const std::shared_ptr<Job>& job,
       job->flutter_api, result, nullptr, on_video_completed_done, nullptr);
 }
 
-static void SendError(const std::shared_ptr<Job>& job, const char* code,
-                      const char* message) {
+static void SendError(const std::shared_ptr<CompressionJob>& job,
+                      const char* code, const char* message) {
   if (job->closed || job->terminal || job->flutter_api == nullptr) {
     return;
   }
@@ -174,7 +158,7 @@ static XhMcMediaCompressionHostApiCreateJobResponse* handle_create_job(
     gpointer user_data) {
   auto* self = XUE_HUA_MEDIA_COMPRESSION_LINUX_PLUGIN(user_data);
   const int64_t id = self->next_id++;
-  auto job = std::make_shared<Job>();
+  auto job = std::make_shared<CompressionJob>();
   job->id = id;
   const std::string suffix = "job_" + std::to_string(id);
   job->flutter_api =
@@ -203,7 +187,7 @@ static void handle_start_image(
     XhMcMediaCompressionHostApiResponseHandle* response_handle,
     gpointer user_data) {
   auto* self = XUE_HUA_MEDIA_COMPRESSION_LINUX_PLUGIN(user_data);
-  std::shared_ptr<Job> job = JobOf(self, id);
+  std::shared_ptr<CompressionJob> job = JobOf(self, id);
   if (job == nullptr) {
     xh_mc_media_compression_host_api_respond_error_start_image_compress(
         response_handle, "instanceNotFound", "No job", nullptr);
@@ -224,7 +208,8 @@ static void handle_start_image(
     const gchar* path = xh_mc_destination_msg_get_path(destination);
     if (path != nullptr) output_path = path;
   }
-  std::thread([job, source, destination, options, output_path]() {
+  std::thread([job = std::move(job), source, destination, options,
+               output_path = std::move(output_path)]() mutable {
     char* code = nullptr;
     char* message = nullptr;
     XhMcImageCompressResultMsg* result = nullptr;
@@ -243,7 +228,8 @@ static void handle_start_image(
     g_object_unref(source);
     g_object_unref(destination);
     g_object_unref(options);
-    PostToMain([job, result, code, message, output_path]() {
+    PostToMain([job = std::move(job), result, code, message,
+                output_path = std::move(output_path)]() {
       if (job->cancelled.load()) {
         if (!output_path.empty()) g_remove(output_path.c_str());
         SendError(job, "cancelled", "Cancelled");
@@ -282,7 +268,7 @@ static void handle_start_video(
     XhMcMediaCompressionHostApiResponseHandle* response_handle,
     gpointer user_data) {
   auto* self = XUE_HUA_MEDIA_COMPRESSION_LINUX_PLUGIN(user_data);
-  std::shared_ptr<Job> job = JobOf(self, id);
+  std::shared_ptr<CompressionJob> job = JobOf(self, id);
   if (job == nullptr) {
     xh_mc_media_compression_host_api_respond_error_start_video_compress(
         response_handle, "instanceNotFound", "No job", nullptr);
@@ -298,7 +284,8 @@ static void handle_start_video(
   g_object_ref(options);
   std::string in = input_path;
   std::string out = output_path;
-  std::thread([job, in, out, options]() {
+  std::thread([job = std::move(job), in = std::move(in), out = std::move(out),
+               options]() mutable {
     compress_video_gst(
         in, out, options, &job->cancelled,
         [job](double value) {
@@ -330,15 +317,16 @@ static void handle_start_video(
           });
         });
     g_object_unref(options);
-    // Drop the worker's Job reference on the GLib main thread.
-    PostToMain([job]() {});
+    // Transfer the worker's final CompressionJob reference to the GLib main
+    // thread so g_object_unref(flutter_api) never runs on a background thread.
+    PostToMain([job = std::move(job)]() {});
   }).detach();
 }
 
 static XhMcMediaCompressionHostApiCancelJobResponse* handle_cancel(
     int64_t id, gpointer user_data) {
   auto* self = XUE_HUA_MEDIA_COMPRESSION_LINUX_PLUGIN(user_data);
-  std::shared_ptr<Job> job = JobOf(self, id);
+  std::shared_ptr<CompressionJob> job = JobOf(self, id);
   if (job == nullptr) {
     return xh_mc_media_compression_host_api_cancel_job_response_new_error(
         "instanceNotFound", "No job", nullptr);
@@ -390,7 +378,7 @@ static void xue_hua_media_compression_linux_plugin_class_init(
 
 static void xue_hua_media_compression_linux_plugin_init(
     XueHuaMediaCompressionLinuxPlugin* self) {
-  self->jobs = new std::map<int64_t, std::shared_ptr<Job>>();
+  self->jobs = new std::map<int64_t, std::shared_ptr<CompressionJob>>();
   self->next_id = 1;
 }
 

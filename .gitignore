@@ -35,3 +35,4 @@ migrate_working_dir/
 CONTEXT.md
 pigeon/
 .codegraph/
+.zed/

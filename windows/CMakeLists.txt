@@ -13,13 +13,19 @@ set(PLUGIN_TARGET "xhmc_win")
 set(CMAKE_OBJECT_PATH_MAX 200)
 
 list(APPEND PLUGIN_SOURCES
-  "image_wic.cpp"
-  "image_wic.h"
-  "main_thread_dispatcher.h"
+  "image/image_wic.cpp"
+  "image/image_wic.h"
+  "image/wic_error.h"
+  "job/compression_job.h"
+  "job/main_thread_dispatcher.h"
   "messages.g.cpp"
   "messages.g.h"
-  "video_transcoder.cpp"
-  "video_transcoder.h"
+  "video/audio_info.h"
+  "video/frame_info.h"
+  "video/pixel_layout.h"
+  "video/transcode_failure.h"
+  "video/video_transcoder.cpp"
+  "video/video_transcoder.h"
   "xue_hua_media_compression_windows_plugin.cpp"
   "xue_hua_media_compression_windows_plugin.h"
 )

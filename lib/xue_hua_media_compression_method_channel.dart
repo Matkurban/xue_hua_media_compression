@@ -284,6 +284,7 @@ final class _PigeonCompressionSession<TResult>
       final id = await _api.createJob();
       _id = id;
       if (_disposed) {
+        _id = null;
         unawaited(_safeDisposeNative(id));
         return id;
       }
@@ -293,9 +294,14 @@ final class _PigeonCompressionSession<TResult>
       await start(id);
       return id;
     } catch (error) {
+      final createdId = _id;
+      if (createdId != null && createdId >= 0) {
+        _id = null;
+        unawaited(_safeDisposeNative(createdId));
+      }
       _unregisterIfNeeded();
       _fail(exceptionFromPlatform(error));
-      return _id ?? -1;
+      return createdId ?? -1;
     }
   }
 
@@ -422,10 +428,20 @@ final class _PigeonCompressionSession<TResult>
       return;
     }
     _disposed = true;
+    if (!_resultCompleter.isCompleted) {
+      _resultCompleter.future.ignore();
+      _resultCompleter.completeError(
+        const MediaCompressionException(
+          MediaCompressionException.cancelled,
+          'Session disposed',
+        ),
+      );
+    }
     if (!_progressController.isClosed) {
       await _progressController.close();
     }
     final id = _id;
+    _id = null;
     try {
       if (id != null && id >= 0) {
         await _safeDisposeNative(id);

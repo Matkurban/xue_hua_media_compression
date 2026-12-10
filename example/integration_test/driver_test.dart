@@ -11,15 +11,16 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   registerFacadeSeamTests();
 
-  testWidgets('example home loads image and video cards', (tester) async {
+  testWidgets('example home loads image and video pages', (tester) async {
     await tester.pumpWidget(const MyApp());
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
 
-    expect(find.text('图片压缩'), findsOneWidget);
+    expect(find.text('图片压缩'), findsWidgets);
     expect(find.text('视频压缩'), findsOneWidget);
-    expect(find.text('选择图片并压缩'), findsOneWidget);
-    expect(find.text('选择视频并压缩'), findsOneWidget);
+    expect(find.text('平台能力'), findsOneWidget);
+    expect(find.text('选择图片'), findsOneWidget);
+    expect(find.text('开始压缩图片'), findsOneWidget);
     final errors = find.byIcon(Icons.error_outline);
     if (errors.evaluate().isNotEmpty) {
       final messages = find.byType(SelectableText).evaluate().map((element) {

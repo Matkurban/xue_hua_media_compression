@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'xue_hua_media_compression'
-  s.version          = '2.4.1'
+  s.version          = '2.5.0'
   s.summary          = 'macOS implementation of xue_hua_media_compression.'
   s.description      = <<-DESC
 ImageIO still-image compression and VideoToolbox hardware video encode for macOS.

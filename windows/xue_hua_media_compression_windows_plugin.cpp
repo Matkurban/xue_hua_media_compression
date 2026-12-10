@@ -7,8 +7,8 @@
 #include <exception>
 #include <thread>
 
-#include "image_wic.h"
-#include "video_transcoder.h"
+#include "image/image_wic.h"
+#include "video/video_transcoder.h"
 
 namespace xue_hua_media_compression {
 
@@ -20,7 +20,7 @@ void IgnoreError(const FlutterError&) {}
 }  // namespace
 
 void XueHuaMediaCompressionWindowsPlugin::SendProgress(
-    const std::shared_ptr<Job>& job, double value) {
+    const std::shared_ptr<CompressionJob>& job, double value) {
   if (job->closed || job->terminal || !job->flutter_api) {
     return;
   }
@@ -42,7 +42,8 @@ void XueHuaMediaCompressionWindowsPlugin::SendProgress(
 }
 
 void XueHuaMediaCompressionWindowsPlugin::SendImageCompleted(
-    const std::shared_ptr<Job>& job, const ImageCompressResultMsg& result) {
+    const std::shared_ptr<CompressionJob>& job,
+    const ImageCompressResultMsg& result) {
   if (job->closed || job->terminal || !job->flutter_api) {
     return;
   }
@@ -56,7 +57,8 @@ void XueHuaMediaCompressionWindowsPlugin::SendImageCompleted(
 }
 
 void XueHuaMediaCompressionWindowsPlugin::SendVideoCompleted(
-    const std::shared_ptr<Job>& job, const VideoCompressResultMsg& result) {
+    const std::shared_ptr<CompressionJob>& job,
+    const VideoCompressResultMsg& result) {
   if (job->closed || job->terminal || !job->flutter_api) {
     return;
   }
@@ -70,7 +72,7 @@ void XueHuaMediaCompressionWindowsPlugin::SendVideoCompleted(
 }
 
 void XueHuaMediaCompressionWindowsPlugin::SendError(
-    const std::shared_ptr<Job>& job, const std::string& code,
+    const std::shared_ptr<CompressionJob>& job, const std::string& code,
     const std::string& message) {
   if (job->closed || job->terminal || !job->flutter_api) {
     return;
@@ -81,7 +83,7 @@ void XueHuaMediaCompressionWindowsPlugin::SendError(
 }
 
 void XueHuaMediaCompressionWindowsPlugin::DeleteJobOutput(
-    const std::shared_ptr<Job>& job) {
+    const std::shared_ptr<CompressionJob>& job) {
   if (!job->output_opened.exchange(false) || job->output_path.empty()) {
     return;
   }
@@ -93,7 +95,7 @@ void XueHuaMediaCompressionWindowsPlugin::DeleteJobOutput(
 
 void XueHuaMediaCompressionWindowsPlugin::ReleaseOnPlatform(
     const std::shared_ptr<MainThreadDispatcher>& dispatcher,
-    const std::shared_ptr<Job>& job) {
+    const std::shared_ptr<CompressionJob>& job) {
   dispatcher->Post([job]() {});
 }
 
@@ -108,7 +110,8 @@ XueHuaMediaCompressionWindowsPlugin::XueHuaMediaCompressionWindowsPlugin(
     flutter::PluginRegistrarWindows* registrar)
     : registrar_(registrar),
       dispatcher_(std::make_shared<MainThreadDispatcher>()) {
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  com_initialized_ = (hr == S_OK || hr == S_FALSE);
   MediaCompressionHostApi::SetUp(registrar->messenger(), this);
 }
 
@@ -119,11 +122,18 @@ XueHuaMediaCompressionWindowsPlugin::~XueHuaMediaCompressionWindowsPlugin() {
     entry.second->closed = true;
   }
   jobs_.clear();
+  if (dispatcher_) {
+    dispatcher_->Shutdown();
+  }
+  if (com_initialized_) {
+    CoUninitialize();
+    com_initialized_ = false;
+  }
 }
 
 ErrorOr<int64_t> XueHuaMediaCompressionWindowsPlugin::CreateJob() {
   const int64_t id = next_id_++;
-  auto job = std::make_shared<Job>();
+  auto job = std::make_shared<CompressionJob>();
   job->flutter_api = std::make_unique<MediaCompressionFlutterApi>(
       registrar_->messenger(), "job_" + std::to_string(id));
   jobs_[id] = job;

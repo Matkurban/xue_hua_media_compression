@@ -265,4 +265,69 @@ void main() {
       await session.dispose();
     },
   );
+
+  test('start failure disposes native job to avoid leak (D1)', () async {
+    api.startError = PlatformException(
+      code: MediaCompressionException.unsupported,
+      message: 'unsupported format',
+    );
+    final session = platform.compressImage(
+      source: MediaSource.bytes(Uint8List.fromList(const [1])),
+      destination: MediaDestination.bytes(),
+      options: const ImageCompressOptions(),
+    );
+    await expectLater(
+      session.result,
+      throwsA(
+        isA<MediaCompressionException>().having(
+          (MediaCompressionException e) => e.code,
+          'code',
+          MediaCompressionException.unsupported,
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(api.disposeCount, 1);
+    expect(flutterApis.containsKey('job_7'), isFalse);
+  });
+
+  test(
+    'dispose before completion completes result with cancelled (D2)',
+    () async {
+      final session = platform.compressImage(
+        source: MediaSource.bytes(Uint8List.fromList(const [1])),
+        destination: MediaDestination.bytes(),
+        options: const ImageCompressOptions(),
+      );
+      final expectation = expectLater(
+        session.result,
+        throwsA(
+          isA<MediaCompressionException>().having(
+            (MediaCompressionException e) => e.code,
+            'code',
+            MediaCompressionException.cancelled,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await session.dispose();
+      await expectation;
+      expect(api.disposeCount, 1);
+      expect(flutterApis.containsKey('job_7'), isFalse);
+    },
+  );
+
+  test(
+    'dispose without listening to result does not leak unhandled error (D2)',
+    () async {
+      final session = platform.compressImage(
+        source: MediaSource.bytes(Uint8List.fromList(const [1])),
+        destination: MediaDestination.bytes(),
+        options: const ImageCompressOptions(),
+      );
+      await session.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.disposeCount, 1);
+    },
+  );
 }

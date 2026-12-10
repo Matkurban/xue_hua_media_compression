@@ -3,7 +3,6 @@
 
 #include <flutter/plugin_registrar_windows.h>
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -11,7 +10,8 @@
 #include <optional>
 #include <string>
 
-#include "main_thread_dispatcher.h"
+#include "job/compression_job.h"
+#include "job/main_thread_dispatcher.h"
 #include "messages.g.h"
 
 namespace xue_hua_media_compression {
@@ -47,35 +47,23 @@ class XueHuaMediaCompressionWindowsPlugin : public flutter::Plugin,
   std::optional<FlutterError> DisposeJob(int64_t id) override;
 
  private:
-  struct Job {
-    std::unique_ptr<MediaCompressionFlutterApi> flutter_api;
-    std::shared_ptr<std::atomic<bool>> cancelled =
-        std::make_shared<std::atomic<bool>>(false);
-    std::atomic<bool> output_opened{false};
-    std::string output_path;
-    bool started = false;
-    bool closed = false;
-    bool terminal = false;
-    bool sent_positive = false;
-    uint64_t last_progress_sent_ms = 0;
-    std::optional<double> last_progress;
-  };
-
-  static void SendProgress(const std::shared_ptr<Job>& job, double value);
-  static void SendImageCompleted(const std::shared_ptr<Job>& job,
+  static void SendProgress(const std::shared_ptr<CompressionJob>& job,
+                           double value);
+  static void SendImageCompleted(const std::shared_ptr<CompressionJob>& job,
                                  const ImageCompressResultMsg& result);
-  static void SendVideoCompleted(const std::shared_ptr<Job>& job,
+  static void SendVideoCompleted(const std::shared_ptr<CompressionJob>& job,
                                  const VideoCompressResultMsg& result);
-  static void SendError(const std::shared_ptr<Job>& job,
+  static void SendError(const std::shared_ptr<CompressionJob>& job,
                         const std::string& code, const std::string& message);
-  static void DeleteJobOutput(const std::shared_ptr<Job>& job);
+  static void DeleteJobOutput(const std::shared_ptr<CompressionJob>& job);
   static void ReleaseOnPlatform(
       const std::shared_ptr<MainThreadDispatcher>& dispatcher,
-      const std::shared_ptr<Job>& job);
+      const std::shared_ptr<CompressionJob>& job);
 
   flutter::PluginRegistrarWindows* registrar_;
+  bool com_initialized_ = false;
   std::shared_ptr<MainThreadDispatcher> dispatcher_;
-  std::map<int64_t, std::shared_ptr<Job>> jobs_;
+  std::map<int64_t, std::shared_ptr<CompressionJob>> jobs_;
   int64_t next_id_ = 1;
 };
 

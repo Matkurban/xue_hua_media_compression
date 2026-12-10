@@ -43,7 +43,7 @@ supported platform.
 
 ```yaml
 dependencies:
-  xue_hua_media_compression: ^2.4.1
+  xue_hua_media_compression: ^2.5.0
 ```
 
 ```dart
